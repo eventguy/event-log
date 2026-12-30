@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 'self' only: the browser itself blocks this app from sending anything to another site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Seizure Log">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#f3f6f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101819" media="(prefers-color-scheme: dark)">
+<title>Seizure Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="install" hidden>
+  <h1>Add this app to your Home Screen</h1>
+  <p>Entries are kept inside the Home Screen app, so set that up before logging anything.</p>
+  <ol>
+    <li>Open this page in Safari.</li>
+    <li>Tap the Share button (a square with an arrow pointing up). If you don’t see it, tap the “…” button first.</li>
+    <li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+    <li>Open <b>Seizure Log</b> from its new icon while you still have internet.</li>
+  </ol>
+</main>
+
+<div id="app" hidden>
+  <p id="problem" class="notice bad" role="alert" hidden></p>
+
+  <main id="view-log">
+    <h1 id="form-title">New event</h1>
+    <form id="form" novalidate autocomplete="off">
+      <div class="pair">
+        <div class="field"><label for="date">Date</label><input type="date" id="date"><p class="err" id="err-date"></p></div>
+        <div class="field"><label for="time">Time</label><input type="time" id="time"><p class="err" id="err-time"></p></div>
+      </div>
+      <div class="field"><label for="type">Type of event</label><select id="type"></select><p class="err" id="err-type"></p></div>
+      <fieldset class="field"><legend>Intensity <span class="hint">1 is mildest, 3 is strongest</span></legend>
+        <div class="segments">
+          <label><input type="radio" name="intensity" value="1"><span>1</span></label>
+          <label><input type="radio" name="intensity" value="2"><span>2</span></label>
+          <label><input type="radio" name="intensity" value="3"><span>3</span></label>
+        </div><p class="err" id="err-intensity"></p></fieldset>
+      <fieldset class="field"><legend>How long it lasted</legend>
+        <div class="pair">
+          <input type="text" inputmode="decimal" id="duration" aria-label="Duration number" placeholder="Number">
+          <div class="segments">
+            <label><input type="radio" name="unit" value="seconds"><span>Seconds</span></label>
+            <label><input type="radio" name="unit" value="minutes"><span>Minutes</span></label>
+          </div>
+        </div><p class="err" id="err-duration"></p><p class="err" id="err-unit"></p></fieldset>
+      <div class="field"><label for="comments">Comments <span class="hint">optional</span></label><textarea id="comments" rows="3"></textarea><p class="err" id="err-comments"></p></div>
+      <button type="submit" class="primary" id="save">Save event</button>
+      <button type="button" id="cancel-edit" hidden>Cancel changes</button>
+      <button type="button" class="danger" id="delete" hidden>Delete this event</button>
+    </form>
+  </main>
+
+  <main id="view-entries" hidden>
+    <h1>Events</h1>
+    <section class="card">
+      <p id="send-status"></p>
+      <button type="button" class="primary" id="send">Send to Excel</button>
+      <p class="hint">Makes one Excel file with every event on this phone. Choosing Replace overwrites the old file, including anything you typed into it.</p>
+    </section>
+    <ul id="list"></ul>
+  </main>
+
+  <main id="view-settings" hidden>
+    <h1>Settings</h1>
+    <section class="card">
+      <h2>Event types</h2>
+      <p class="hint">Changes affect the drop-down only. Events already saved keep their wording.</p>
+      <ul id="types"></ul>
+      <form id="add-type" class="pair"><input type="text" id="new-type" aria-label="New event type" placeholder="New type" maxlength="80"><button type="submit">Add type</button></form>
+    </section>
+    <section class="card">
+      <h2>Backup</h2>
+      <p class="hint">A backup file can put your events back into this app if the phone is lost or its storage is cleared. Keep it somewhere private.</p>
+      <button type="button" id="backup">Save a backup file</button>
+      <button type="button" id="restore">Restore from a backup file</button>
+      <input type="file" id="restore-file" hidden>
+    </section>
+    <section class="card">
+      <h2>This phone</h2>
+      <p id="offline-status"></p>
+      <p id="storage-status"></p>
+      <p class="hint">Events stay on this phone until you send or back them up. Deleting the app’s icon deletes its events.</p>
+    </section>
+  </main>
+
+  <nav aria-label="Sections">
+    <button type="button" data-view="log" aria-current="page">Log</button>
+    <button type="button" data-view="entries">Events</button>
+    <button type="button" data-view="settings">Settings</button>
+  </nav>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2>
+  <p id="dialog-text"></p>
+  <input type="text" id="dialog-input" aria-labelledby="dialog-title" maxlength="80" hidden>
+  <button type="button" class="primary" id="dialog-ok"></button>
+  <button type="button" id="dialog-no"></button>
+</dialog>
+
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 const L = window.SeizureLogic;
 const $ = (id) => document.getElementById(id);
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const EXCEL_NAME = 'Seizure Log.xlsx';
+const APP_VERSION = '2';
 
 // ---- Storage on the phone ----
 let db;
@@ -37,8 +37,9 @@ function read(store, key) {
 
 // ---- State ----
 let entries = [];
-let types = L.DEFAULT_TYPES;
-let lastSend = null;      // { at, count, deletedSince }
+// What the user's own log already has from this app. See plan() in logic.js.
+const NEW_LOG = { logStart: null, noneSent: [], removals: [], lastSend: null };
+let log = NEW_LOG;
 let editing = null;       // the entry being corrected, or null
 let formId = newId();     // fixed until saved, so a double tap cannot make two entries
 let touched = false;
@@ -48,14 +49,17 @@ let sending = false;
 function newId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
-const isSent = (e) => e.sentVersion === e.version;
-const plural = (n) => n === 1 ? '1 event' : n + ' events';
+const isSent = (e) => !!e.sentAs && e.sentAs.version === e.version;
+const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+const two = (x) => String(x).padStart(2, '0');
+const dayOf = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const today = () => dayOf(new Date());
+const currentPlan = () => L.plan(entries, log, today());
 
 async function reload() {
-  entries = await read('entries');
-  types = (await read('meta', 'types')) || L.DEFAULT_TYPES;
-  lastSend = (await read('meta', 'lastSend')) || null;
-  drawEntries(); drawTypes(); drawTypeChoices($('type').value);
+  entries = (await read('entries')).map(L.upgrade);
+  log = { ...NEW_LOG, ...(await read('meta', 'log')) };
+  drawEntries();
 }
 
 // ---- Small helpers ----
@@ -72,7 +76,7 @@ function showProblem(msg) {
   if (msg) window.scrollTo(0, 0);
 }
 // Resolves true/false, or the typed text / null when `input` is given.
-function ask({ title, text = '', ok, no, input }) {
+function ask({ title, text = '', ok, no, input, kind = 'text' }) {
   return new Promise((done) => {
     const d = $('dialog'), box = $('dialog-input');
     $('dialog-title').textContent = title;
@@ -80,6 +84,7 @@ function ask({ title, text = '', ok, no, input }) {
     $('dialog-ok').textContent = ok;
     $('dialog-no').textContent = no;
     box.hidden = input === undefined;
+    box.type = kind;
     box.value = input || '';
     const finish = (yes) => {
       d.oncancel = $('dialog-ok').onclick = $('dialog-no').onclick = null;
@@ -97,6 +102,7 @@ function when(date, time) {
   return new Date(y, m - 1, d, h, n);
 }
 const showWhen = (dt) => dt.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+const showDay = (s) => when(s, '12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
 // ---- Moving between screens ----
 function show(view) {
@@ -115,15 +121,15 @@ function pick(name, value) {
 }
 function drawTypeChoices(selected) {
   const s = $('type');
-  const names = selected && !types.includes(selected) ? [...types, selected] : types;
-  s.replaceChildren(new Option('Choose…', ''), ...names.map((t) => new Option(t, t)));
-  s.value = selected || '';
+  s.replaceChildren(new Option('Choose…', ''), ...L.TYPE_NAMES.map((t) => new Option(t, t)));
+  s.value = L.TYPE_NAMES.includes(selected) ? selected : '';
 }
 function setNow() {
-  const n = new Date(), two = (x) => String(x).padStart(2, '0');
-  $('date').value = `${n.getFullYear()}-${two(n.getMonth() + 1)}-${two(n.getDate())}`;
+  const n = new Date();
+  $('date').value = dayOf(n);
   $('time').value = `${two(n.getHours())}:${two(n.getMinutes())}`;
 }
+function showVns() { $('vns-more').hidden = picked('vnsUsed') !== 'Y'; }
 function clearErrors() { document.querySelectorAll('.err').forEach((p) => { p.textContent = ''; }); }
 function fillForm(entry) {
   editing = entry;
@@ -139,6 +145,12 @@ function fillForm(entry) {
   pick('unit', entry ? entry.unit : '');
   $('duration').value = entry ? String(entry.duration) : '';
   $('comments').value = entry ? entry.comments : '';
+  $('cause').value = entry ? entry.cause : '';
+  pick('vnsUsed', entry ? entry.vnsUsed : '');
+  pick('vnsEffective', entry ? entry.vnsEffective : '');
+  $('vnsBefore').value = entry && entry.vnsBefore !== null ? String(entry.vnsBefore) : '';
+  $('vnsAfter').value = entry && entry.vnsAfter !== null ? String(entry.vnsAfter) : '';
+  showVns();
 }
 
 async function save(ev) {
@@ -146,13 +158,17 @@ async function save(ev) {
   if (saving) return;
   saving = true;
   try {
+    const vns = picked('vnsUsed') === 'Y';
+    const minutes = (id) => (vns && $(id).value.trim() ? L.parseDuration($(id).value) : null);
     const e = {
       id: formId,
       date: $('date').value, time: $('time').value.slice(0, 5), type: $('type').value,
       intensity: Number(picked('intensity')), duration: L.parseDuration($('duration').value),
       unit: picked('unit') || '', comments: $('comments').value.trim(),
       createdAt: editing ? editing.createdAt : Date.now(), version: newId(),
-      sentVersion: editing ? editing.sentVersion : null, updatedAt: Date.now()
+      cause: $('cause').value.trim(), vnsUsed: picked('vnsUsed') || '', vnsEffective: vns ? picked('vnsEffective') || '' : '',
+      vnsBefore: minutes('vnsBefore'), vnsAfter: minutes('vnsAfter'),
+      sentAs: editing ? editing.sentAs : null, updatedAt: Date.now()
     };
     clearErrors();
     const wrong = L.problems(e);
@@ -183,7 +199,7 @@ async function removeEntry() {
   try {
     await write((s, meta) => {
       s.delete(e.id);
-      if (lastSend && e.sentVersion) meta.put({ ...lastSend, deletedSince: true }, 'lastSend');
+      if (e.sentAs) meta.put({ ...log, removals: [...log.removals, e.sentAs] }, 'log');
     });
     fillForm(null);
     await reload();
@@ -203,7 +219,9 @@ function drawEntries() {
       line('span', '', showWhen(when(e.date, e.time))),
       line('span', '', `Intensity ${e.intensity}, ${e.duration} ${e.duration === 1 ? e.unit.slice(0, -1) : e.unit}`));
     if (e.comments) b.append(line('span', 'comment', e.comments));
-    b.append(line('span', 'meta', isSent(e) ? 'Sent' : e.sentVersion ? 'Changed since last send' : 'Not sent yet'));
+    if (e.cause) b.append(line('span', 'comment', 'Cause: ' + e.cause));
+    if (e.vnsUsed) b.append(line('span', '', e.vnsUsed === 'N' ? 'VNS not used' : 'VNS used' + (e.vnsEffective ? (e.vnsEffective === 'Y' ? ', effective' : ', not effective') : '')));
+    b.append(line('span', 'meta', !L.TYPE_NAMES.includes(e.type) ? 'This type has no column in your log. Tap to choose another.' : isSent(e) ? 'Sent' : e.sentAs ? 'Changed since last send' : 'Not sent yet'));
     b.onclick = async () => {
       if (touched && !editing && !await ask({ title: 'Leave the event you started?', text: 'You have typed a new event that isn’t saved.', ok: 'Leave it', no: 'Stay here' })) return;
       fillForm(e); show('log');
@@ -211,15 +229,17 @@ function drawEntries() {
     li.append(b);
     return li;
   }));
-  const waiting = entries.filter((e) => !isSent(e)).length;
-  let s;
-  if (!entries.length) s = 'No events on this phone yet.';
-  else if (waiting) s = `${plural(waiting)} not yet sent, of ${entries.length} on this phone.`;
-  else if (lastSend && lastSend.deletedSince) s = 'You deleted an event since the last send. Send again to update Excel.';
-  else s = `All ${plural(entries.length)} sent.`;
-  if (lastSend) s += ` Last sent ${showWhen(new Date(lastSend.at))}.`;
+  const p = currentPlan();
+  const parts = [];
+  if (p.fresh.length) parts.push(plural(p.fresh.length, 'event'));
+  if (p.newNone.length) parts.push(plural(p.newNone.length, '“None” day'));
+  let s = parts.length ? `Next file: ${parts.join(' and ')}.` : 'Nothing new to send.';
+  if (p.fixes.length) s += ` It will also list ${plural(p.fixes.length, 'old row')} to fix in your log.`;
+  if (log.lastSend) s += ` Last sent ${showWhen(new Date(log.lastSend))}.`;
   $('send-status').textContent = s;
-  $('send').disabled = !entries.length;
+  $('send').disabled = !parts.length && !p.fixes.length;
+  $('send-all').disabled = !entries.length;
+  $('none-status').textContent = log.logStart ? `Starting ${showDay(log.logStart)}, a finished day with no events gets a “None” row.` : 'The app will ask how far your log is filled in the first time you send.';
 }
 
 // ---- Sending ----
@@ -236,111 +256,112 @@ async function handOver(file) {
   return 'downloaded';
 }
 
-async function send() {
+// Days before this one never get a "None" row, because the user's own log already covers them.
+async function askLogStart() {
+  const guess = log.logStart ? L.addDays(log.logStart, -1) : L.addDays(entries.map((e) => e.date).sort()[0] || today(), -1);
+  const day = await ask({
+    title: 'What is the last day already filled in in your log?',
+    text: 'After that day, each finished day with no events in this app gets a “None” row.',
+    ok: 'Continue', no: 'Cancel', input: guess, kind: 'date'
+  });
+  if (day === null) return false;
+  if (!L.validDate(day) || day > today() || day < L.addDays(today(), -366)) { toast('Choose a day within the past year.'); return false; }
+  await write((s, meta) => meta.put({ ...log, logStart: L.addDays(day, 1) }, 'log'));
+  await reload();
+  return true;
+}
+
+function excelFile(kind, ...content) {
+  const n = new Date();
+  // The time in the name keeps one file from replacing another.
+  const name = `Seizure Log ${kind} ${dayOf(n)} ${two(n.getHours())}${two(n.getMinutes())}.xlsx`;
+  return new File([L.makeXlsx(...content)], name, { type: XLSX_TYPE });
+}
+function typesReady(p) {
+  if (!p.noColumn.length) return true;
+  showProblem(`${plural(p.noColumn.length, 'event')} can’t be sent yet, because the type has no column in your log (${[...new Set(p.noColumn.map((e) => e.type))].join(', ')}). Tap the event below and choose another type.`);
+  return false;
+}
+
+// all = false: only what the user's log doesn't have yet, and remember that it was sent.
+// all = true: a full copy. It doesn't change what counts as new.
+async function send(all) {
   if (sending) return;
-  // With no record of an earlier send, replacing an old file could lose events that only it holds.
-  if (!lastSend && !await ask({
-    title: 'First send from this app',
-    text: `If you already have a file called “${EXCEL_NAME}”, choose Keep Both or a different folder this time. That file may hold events this phone doesn’t have.`,
-    ok: 'Continue', no: 'Cancel'
-  })) return;
   sending = true;
   try {
-    const snapshot = entries.map((e) => ({ id: e.id, version: e.version }));
-    const file = new File([L.makeXlsx(entries)], EXCEL_NAME, { type: XLSX_TYPE });
+    if (!typesReady(currentPlan())) return;
+    if (!log.logStart) {
+      if (!await askLogStart()) return;
+      const q = currentPlan(), days = q.newNone.length;
+      if (!await ask({ title: 'Ready to send', text: `The file will have ${plural(all ? entries.length : q.fresh.length, 'event')} and ${plural(days, '“None” day')}${days ? `, from ${showDay(q.newNone[0])} to ${showDay(q.newNone[days - 1])}` : ''}.`, ok: 'Send', no: 'Cancel' })) return;
+    }
+    const p = currentPlan();
+    if (!all && !p.fresh.length && !p.newNone.length && !p.fixes.length) { drawEntries(); toast('Nothing new to send.'); return; }
+    const snapshot = entries.map((e) => ({ id: e.id, sentAs: { date: e.date, time: e.time, type: e.type, number: p.numbers.get(e.id), version: e.version } }));
+    const file = all ? excelFile('full', entries, p.numbers, p.none, []) : excelFile('new', p.fresh, p.numbers, p.newNone, p.fixes);
     const result = await handOver(file);
     if (result === 'cancelled') { toast('Not sent. Your events are still on this phone.'); return; }
+    if (all) { showProblem(''); toast('Check that the file is where you put it.'); return; }
     // The phone doesn't tell the app whether the file truly landed, so only the user can confirm it.
     if (!await ask({
       title: 'Did the Excel file save?',
-      text: 'Check that it is where you put it. If you aren’t sure, choose No. Sending again is safe and never doubles an event inside the file.',
+      text: 'Check that it is where you put it. If you aren’t sure, choose No, and the same events will be in your next file.' + (p.fixes.length ? ' The file has a second tab, “Fix old rows”, for your log.' : ''),
       ok: 'Yes, it saved', no: 'No, or not sure'
     })) { toast('Still marked as not sent. Send again when you’re ready.'); return; }
     await write((s, meta) => {
-      for (const { id, version } of snapshot) {
+      for (const { id, sentAs } of snapshot) {
         const r = s.get(id);
-        r.onsuccess = () => { if (r.result) s.put({ ...r.result, sentVersion: version }); };
+        r.onsuccess = () => { if (r.result) s.put({ ...r.result, sentAs }); };
       }
-      meta.put({ at: Date.now(), count: snapshot.length, deletedSince: false }, 'lastSend');
+      meta.put({ logStart: log.logStart, noneSent: p.none, removals: [], lastSend: Date.now() }, 'log');
     });
     await reload();
-    toast(`${plural(snapshot.length)} marked as sent. They also stay on this phone.`);
+    showProblem('');
+    toast('Marked as sent. Your events also stay on this phone.');
   } catch (err) {
     showProblem('Sending didn’t work. Nothing was lost: your events are still on this phone. Try again.');
-    return;
   } finally { sending = false; }
-  showProblem('');
-}
-
-// ---- Event types ----
-async function saveTypes(next) {
-  try { await write((s, meta) => meta.put(next, 'types')); await reload(); }
-  catch (err) { showProblem('The list could not be saved. Try again.'); }
-}
-function cleanType(raw, except) {
-  const name = (raw || '').trim().replace(/\s+/g, ' ');
-  if (!name) return null;
-  if (types.some((t) => t !== except && t.toLowerCase() === name.toLowerCase())) { toast(`“${name}” is already in the list.`); return null; }
-  return name;
-}
-function drawTypes() {
-  $('types').replaceChildren(...types.map((t, i) => {
-    const li = document.createElement('li'), label = document.createElement('span');
-    label.textContent = t;
-    const btn = (text, aria, fn, off) => {
-      const b = document.createElement('button');
-      b.type = 'button'; b.textContent = text; b.setAttribute('aria-label', aria); b.disabled = !!off; b.onclick = fn;
-      return b;
-    };
-    li.append(label,
-      btn('↑', `Move ${t} up`, () => { const n = [...types]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; saveTypes(n); }, i === 0),
-      btn('Rename', `Rename ${t}`, async () => {
-        const name = cleanType(await ask({ title: `Rename “${t}”`, ok: 'Save name', no: 'Cancel', input: t }), t);
-        if (name && name !== t) saveTypes(types.map((x) => (x === t ? name : x)));
-      }),
-      btn('Remove', `Remove ${t}`, async () => {
-        if (await ask({ title: `Remove “${t}” from the list?`, text: 'Events already saved with this type are kept.', ok: 'Remove', no: 'Keep it' })) saveTypes(types.filter((x) => x !== t));
-      }, types.length === 1));
-    return li;
-  }));
 }
 
 // ---- Backup ----
 async function backup() {
   try {
-    const n = new Date(), two = (x) => String(x).padStart(2, '0');
-    const name = `Seizure Log backup ${n.getFullYear()}-${two(n.getMonth() + 1)}-${two(n.getDate())}.json`;
-    const body = JSON.stringify({ app: 'seizure-log', format: 1, types, entries }, null, 1);
+    const name = `Seizure Log backup ${today()}.json`;
+    const body = JSON.stringify({ app: 'seizure-log', format: 2, log, entries }, null, 1);
     const r = await handOver(new File([body], name, { type: 'application/json' }));
     toast(r === 'cancelled' ? 'No backup was saved.' : 'Check that the backup file is where you put it.');
   } catch (err) { showProblem('The backup didn’t work. Your events are still on this phone. Try again.'); }
 }
+const goodSent = (s) => s === null || (!!s && L.validDate(s.date) && ['time', 'type', 'version'].every((k) => typeof s[k] === 'string') && Number.isInteger(s.number));
 async function restore(ev) {
   const file = ev.target.files[0];
   ev.target.value = '';
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    const good = data && data.app === 'seizure-log' && data.format === 1 && Array.isArray(data.entries) &&
-      data.entries.every((e) => e && /^[0-9a-f]{32}$/.test(e.id) && typeof e.version === 'string' && Number.isFinite(e.createdAt) && Number.isFinite(e.updatedAt) && !Object.keys(L.problems(e)).length);
+    if (data && Array.isArray(data.entries)) data.entries = data.entries.map((e) => (e && typeof e === 'object' ? L.upgrade(e) : null));
+    const good = data && data.app === 'seizure-log' && (data.format === 1 || data.format === 2) && Array.isArray(data.entries) &&
+      data.entries.every((e) => e && /^[0-9a-f]{32}$/.test(e.id) && typeof e.version === 'string' && Number.isFinite(e.createdAt) && Number.isFinite(e.updatedAt) && !Object.keys(L.problems(e, true)).length && goodSent(e.sentAs));
     if (!good) { toast('That isn’t a backup file from this app. Nothing was changed.'); return; }
     // Same event in both places: keep whichever was changed last.
     const here = new Map(entries.map((e) => [e.id, e]));
     const take = data.entries.filter((e) => !here.has(e.id) || here.get(e.id).updatedAt < e.updatedAt);
     if (!take.length) { toast('Everything in that backup is already here.'); return; }
-    if (!await ask({ title: `Restore ${plural(take.length)}?`, text: 'Events already on this phone are kept. An event you deleted after the backup will come back.', ok: 'Restore', no: 'Cancel' })) return;
-    const extra = Array.isArray(data.types) ? data.types.filter((t) => typeof t === 'string' && t.trim() && t.length <= 80) : [];
-    const lower = new Set(types.map((t) => t.toLowerCase()));
-    const merged = [...types, ...extra.filter((t) => !lower.has(t.toLowerCase()) && lower.add(t.toLowerCase()))];
+    // An empty phone also takes over the backup's record of what was sent. Otherwise this phone's own record is the newer one.
+    const b = data.log, fresh = !entries.length && !log.logStart && b && L.validDate(b.logStart) &&
+      Array.isArray(b.noneSent) && b.noneSent.every(L.validDate) && Array.isArray(b.removals) && b.removals.every((r) => r && goodSent(r));
+    if (!await ask({ title: `Restore ${plural(take.length, 'event')}?`, text: 'Events already on this phone are kept. An event you deleted after the backup will come back. Anything you sent after the backup may show as new again, so compare the next file with your log before pasting.', ok: 'Restore', no: 'Cancel' })) return;
     await write((s, meta) => {
       for (const e of take) {
+        const sentAs = fresh ? e.sentAs : here.has(e.id) ? here.get(e.id).sentAs : null;
         s.put({ id: e.id, date: e.date, time: e.time, type: e.type, intensity: e.intensity, duration: e.duration, unit: e.unit, comments: e.comments,
-          createdAt: e.createdAt, updatedAt: e.updatedAt, version: e.version, sentVersion: null });
+          cause: e.cause, vnsUsed: e.vnsUsed, vnsEffective: e.vnsEffective, vnsBefore: e.vnsBefore, vnsAfter: e.vnsAfter,
+          createdAt: e.createdAt, updatedAt: e.updatedAt, version: e.version, sentAs });
       }
-      meta.put(merged, 'types');
+      if (fresh) meta.put({ logStart: b.logStart, noneSent: b.noneSent, removals: b.removals, lastSend: Number.isFinite(b.lastSend) ? b.lastSend : null }, 'log');
     });
     await reload();
-    toast(`${plural(take.length)} restored.`);
+    toast(`${plural(take.length, 'event')} restored.`);
   } catch (err) { toast('That file could not be read. Nothing was changed.'); }
 }
 
@@ -352,6 +373,7 @@ async function drawPhoneStatus() {
   let offline = false, kept = false;
   try { offline = !!(await navigator.serviceWorker.getRegistration()).active; } catch (err) { /* stays false */ }
   try { kept = await navigator.storage.persisted(); } catch (err) { /* stays false */ }
+  $('version').textContent = `App version ${APP_VERSION}`;
   $('offline-status').textContent = offline ? 'Ready to use without internet.' : 'Not ready for use without internet yet. Keep the app open for a moment while connected, then look here again.';
   $('storage-status').textContent = kept ? 'The phone has agreed not to clear these events automatically.' : 'The phone has not promised to keep these events if it runs very low on space. Send or back up regularly.';
 }
@@ -371,17 +393,19 @@ async function start() {
   $('form').addEventListener('input', () => { touched = true; });
   $('cancel-edit').onclick = () => { fillForm(null); show('entries'); };
   $('delete').onclick = removeEntry;
-  $('send').onclick = send;
+  $('send').onclick = () => send(false);
+  $('send-all').onclick = () => send(true);
+  $('log-start').onclick = () => askLogStart().catch(() => showProblem('The date could not be saved. Try again.'));
+  document.querySelectorAll('input[name=vnsUsed]').forEach((r) => r.addEventListener('change', showVns));
   $('backup').onclick = backup;
   $('restore').onclick = () => $('restore-file').click();
   $('restore-file').onchange = restore;
-  $('add-type').addEventListener('submit', (ev) => {
-    ev.preventDefault();
-    const name = cleanType($('new-type').value);
-    if (name) { $('new-type').value = ''; saveTypes([...types, name]); }
-  });
   // Coming back to an untouched form: show the current time, not the time the app was first opened.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !touched && !editing) setNow(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (!touched && !editing) setNow();
+    if (db) drawEntries(); // a new day may have started
+  });
   fillForm(null);
   try { db = await openDb(); await reload(); keepStorage(); }
   catch (err) { $('save').disabled = true; showProblem('This phone won’t let the app store events right now, so nothing can be saved. Close the app fully and open it again.'); }

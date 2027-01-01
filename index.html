@@ -57,6 +57,23 @@
             <label><input type="radio" name="unit" value="minutes"><span>Minutes</span></label>
           </div>
         </div><p class="err" id="err-duration"></p><p class="err" id="err-unit"></p></fieldset>
+      <div class="field"><label for="cause">Observed cause <span class="hint">optional</span></label><input type="text" id="cause"><p class="err" id="err-cause"></p></div>
+      <fieldset class="field"><legend>VNS used <span class="hint">optional</span></legend>
+        <div class="segments">
+          <label><input type="radio" name="vnsUsed" value="" checked><span>Blank</span></label>
+          <label><input type="radio" name="vnsUsed" value="Y"><span>Yes</span></label>
+          <label><input type="radio" name="vnsUsed" value="N"><span>No</span></label>
+        </div><p class="err" id="err-vnsUsed"></p></fieldset>
+      <div id="vns-more" hidden>
+        <fieldset class="field"><legend>VNS effective <span class="hint">optional</span></legend>
+        <div class="segments">
+          <label><input type="radio" name="vnsEffective" value="" checked><span>Blank</span></label>
+          <label><input type="radio" name="vnsEffective" value="Y"><span>Yes</span></label>
+          <label><input type="radio" name="vnsEffective" value="N"><span>No</span></label>
+        </div><p class="err" id="err-vnsEffective"></p></fieldset>
+        <div class="field"><label for="vnsBefore">Minutes until VNS <span class="hint">optional</span></label><input type="text" inputmode="decimal" id="vnsBefore"><p class="err" id="err-vnsBefore"></p></div>
+        <div class="field"><label for="vnsAfter">Minutes after VNS started until stopped <span class="hint">optional</span></label><input type="text" inputmode="decimal" id="vnsAfter"><p class="err" id="err-vnsAfter"></p></div>
+      </div>
       <div class="field"><label for="comments">Comments <span class="hint">optional</span></label><textarea id="comments" rows="3"></textarea><p class="err" id="err-comments"></p></div>
       <button type="submit" class="primary" id="save">Save event</button>
       <button type="button" id="cancel-edit" hidden>Cancel changes</button>
@@ -68,8 +85,10 @@
     <h1>Events</h1>
     <section class="card">
       <p id="send-status"></p>
-      <button type="button" class="primary" id="send">Send to Excel</button>
-      <p class="hint">Makes one Excel file with every event on this phone. Choosing Replace overwrites the old file, including anything you typed into it.</p>
+      <button type="button" class="primary" id="send">Send new events</button>
+      <p class="hint">Only what you haven’t sent before, laid out like your log so you can paste it in.</p>
+      <button type="button" id="send-all">Send everything</button>
+      <p class="hint">A full copy of every event on this phone. It doesn’t change what counts as new.</p>
     </section>
     <ul id="list"></ul>
   </main>
@@ -77,10 +96,9 @@
   <main id="view-settings" hidden>
     <h1>Settings</h1>
     <section class="card">
-      <h2>Event types</h2>
-      <p class="hint">Changes affect the drop-down only. Events already saved keep their wording.</p>
-      <ul id="types"></ul>
-      <form id="add-type" class="pair"><input type="text" id="new-type" aria-label="New event type" placeholder="New type" maxlength="80"><button type="submit">Add type</button></form>
+      <h2>“None” days</h2>
+      <p id="none-status"></p>
+      <button type="button" id="log-start">Change the date</button>
     </section>
     <section class="card">
       <h2>Backup</h2>
@@ -91,6 +109,7 @@
     </section>
     <section class="card">
       <h2>This phone</h2>
+      <p id="version"></p>
       <p id="offline-status"></p>
       <p id="storage-status"></p>
       <p class="hint">Events stay on this phone until you send or back them up. Deleting the app’s icon deletes its events.</p>
